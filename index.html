@@ -351,6 +351,7 @@ let pendingPhotoFiles = [];                            // ⑥投稿フォーム�
 let currentEditingSpotPhotosCount = 0;                 // ⑥編集中スポットの既存写真枚数（上限チェック用）
 
 /* ===== 会員機能：状態 ===== */
+const APP_VERSION = 'v2.6.0（2026-12-19）';
 const auth = { token: null, userId: null, nickname: null, mustChangePassword: false };
 
 /* =====================================================================
@@ -1421,7 +1422,75 @@ function openLoginModal() {
         <button type="button" class="auth-btn-link" onclick="openForgotPasswordModal()">パスワードを忘れた方</button>
         <button type="button" class="auth-btn-link" onclick="openRegisterModal()">新規会員登録</button>
       </div>
+      <p class="text-center text-xs"><button type="button" class="auth-btn-link" onclick="openLoginChangePasswordModal()">パスワードを変更する</button></p>
+      ${versionHtml()}
     </div>`);
+}
+
+function versionHtml() {
+  return `<p class="text-center text-[11px] text-gray-400 pt-2 border-t border-pine/10">くるま旅マップ ${esc(APP_VERSION)}</p>`;
+}
+
+/* ---------- ログイン画面からのパスワード変更 ---------- */
+function openLoginChangePasswordModal() {
+  openModal(`
+    <h2 class="font-maru font-bold text-lg mb-2">パスワード変更</h2>
+    <p class="text-xs text-gray-500 mb-3">登録済みのメールアドレスと現在のパスワード（仮パスワード可）を入力してください。</p>
+    <div class="space-y-3">
+      <div>
+        <label class="auth-label" for="lcp-email">メールアドレス</label>
+        <input id="lcp-email" type="email" class="auth-input" autocomplete="email" />
+      </div>
+      ${pwFieldHtml('lcp-current', '現在のパスワード')}
+      ${pwFieldHtml('lcp-new1', '新しいパスワード（8文字以上）')}
+      ${pwFieldHtml('lcp-new2', '新しいパスワード（確認）')}
+      <p id="lcp-error" class="auth-error"></p>
+      <button type="button" id="lcp-submit" class="auth-btn-primary" onclick="handleLoginChangePassword()">変更してログイン</button>
+      <p class="text-center text-xs"><button type="button" class="auth-btn-link" onclick="openLoginModal()">ログイン画面に戻る</button></p>
+      ${versionHtml()}
+    </div>`);
+}
+
+async function handleLoginChangePassword() {
+  const email = document.getElementById('lcp-email').value.trim();
+  const currentPassword = document.getElementById('lcp-current').value;
+  const p1 = document.getElementById('lcp-new1').value;
+  const p2 = document.getElementById('lcp-new2').value;
+  const errEl = document.getElementById('lcp-error');
+  errEl.textContent = '';
+  if (!email || !currentPassword) { errEl.textContent = 'メールアドレスと現在のパスワードを入力してください。'; return; }
+  if (p1.length < 8) { errEl.textContent = '新しいパスワードは8文字以上で入力してください。'; return; }
+  if (p1 !== p2) { errEl.textContent = '確認用パスワードが一致しません。'; return; }
+  if (p1 === currentPassword) { errEl.textContent = '現在と異なるパスワードを設定してください。'; return; }
+
+  const btn = document.getElementById('lcp-submit');
+  btn.disabled = true; btn.textContent = '変更中…';
+  try {
+    const res = await callApi('changePasswordByLogin', { email, currentPassword, newPassword: p1 });
+    if (!res.ok) {
+      errEl.textContent = res.error === 'same_password' ? '現在と異なるパスワードを設定してください。'
+        : res.error === 'invalid_credentials' ? 'メールアドレスまたは現在のパスワードが正しくありません。'
+        : '変更に失敗しました。';
+      btn.disabled = false; btn.textContent = '変更してログイン';
+      return;
+    }
+    auth.token = res.token; auth.userId = res.userId; auth.nickname = res.nickname; auth.mustChangePassword = false;
+    saveSession();
+    renderAuthArea();
+    openModal(`
+      <h2 class="font-maru font-bold text-lg mb-3">パスワード変更</h2>
+      <p class="text-sm text-gray-600 leading-relaxed mb-4">パスワードを変更しました。ログインしました。</p>
+      <button type="button" class="auth-btn-primary" onclick="closeModal()">閉じる</button>`);
+    setTimeout(() => {
+      render();
+      loadMemberSpots().then(spots => { allSpots = allSpots.filter(s => s.source !== 'member').concat(spots); render(); }).catch(e => { console.warn('ログイン後の一覧再取得に失敗しました:', e.message); showDataLoadWarning(); });
+      loadFavorites().then(() => { syncFavFilterButton(); render(); }).catch(() => {});
+      loadVisits().then(() => { syncVisitFilterButton(); render(); }).catch(() => {});
+    }, 0);
+  } catch (e) {
+    errEl.textContent = '通信エラーが発生しました。時間をおいて再度お試しください。';
+    btn.disabled = false; btn.textContent = '変更してログイン';
+  }
 }
 
 async function handleLogin() {
@@ -1503,6 +1572,7 @@ function openChangePasswordModal(forced = false) {
     <h2 class="font-maru font-bold text-lg mb-2">パスワード変更</h2>
     ${forced ? `<p class="text-xs text-gray-500 mb-3">初回ログインです。新しいパスワードを設定してください。</p>` : ''}
     <div class="space-y-3">
+      ${!forced ? pwFieldHtml('curpw', '現在のパスワード') : ''}
       ${pwFieldHtml('newpw-1', '新しいパスワード（8文字以上）')}
       ${pwFieldHtml('newpw-2', '新しいパスワード（確認）')}
       <p id="newpw-error" class="auth-error"></p>
@@ -1518,12 +1588,19 @@ async function handleChangePassword(forced) {
   errEl.textContent = '';
   if (p1.length < 8) { errEl.textContent = '8文字以上で入力してください。'; return; }
   if (p1 !== p2) { errEl.textContent = '確認用パスワードが一致しません。'; return; }
+  const curEl = document.getElementById('curpw');
+  const currentPassword = curEl ? curEl.value : '';
+  if (curEl && !currentPassword) { errEl.textContent = '現在のパスワードを入力してください。'; return; }
+  if (curEl && currentPassword === p1) { errEl.textContent = '現在と異なるパスワードを設定してください。'; return; }
 
   const btn = document.getElementById('newpw-submit');
   btn.disabled = true; btn.textContent = '変更中…';
   try {
-    const res = await callApi('changePassword', { token: auth.token, newPassword: p1 });
-    if (!res.ok) { errEl.textContent = '変更に失敗しました。'; btn.disabled = false; btn.textContent = '変更する'; return; }
+    const res = await callApi('changePassword', { token: auth.token, newPassword: p1, currentPassword });
+    if (!res.ok) {
+      errEl.textContent = res.error === 'invalid_current_password' ? '現在のパスワードが正しくありません。'
+        : res.error === 'same_password' ? '現在と異なるパスワードを設定してください。'
+        : '変更に失敗しました。'; btn.disabled = false; btn.textContent = '変更する'; return; }
     auth.mustChangePassword = false;
     if (forced) { closeModal(); } else { openMyPageModal('パスワードを変更しました。'); }
   } catch (e) {
